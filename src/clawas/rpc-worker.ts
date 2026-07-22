@@ -13,6 +13,13 @@ interface WorkerProcessOptions {
   sessionFile?: string | undefined
 }
 
+export interface ClawasWorkerExit {
+  pid: number | undefined
+  code: number | null
+  signal: NodeJS.Signals | null
+  stderr: string
+}
+
 function buildWorkerProcessArgs(options: WorkerProcessOptions): string[] {
   const args = ['--mode', 'rpc']
 
@@ -74,9 +81,7 @@ export class ClawasRpcWorker {
 
   private process: ChildProcess | null = null
   private readonly eventListeners = new Set<(event: AgentEvent) => void>()
-  private readonly closeListeners = new Set<
-    (code: number | null, signal: NodeJS.Signals | null) => void
-  >()
+  private readonly closeListeners = new Set<(exit: ClawasWorkerExit) => void>()
   private readonly channel: ClawasRpcChannel
   private readonly reportSessionId?: string | undefined
   private readonly sessionFile?: string | undefined
@@ -102,10 +107,6 @@ export class ClawasRpcWorker {
     return this.process?.pid
   }
 
-  getStderr(): string {
-    return this.stderr
-  }
-
   onEvent(listener: (event: AgentEvent) => void): () => void {
     this.eventListeners.add(listener)
     return () => {
@@ -113,7 +114,7 @@ export class ClawasRpcWorker {
     }
   }
 
-  onClose(listener: (code: number | null, signal: NodeJS.Signals | null) => void): () => void {
+  onClose(listener: (exit: ClawasWorkerExit) => void): () => void {
     this.closeListeners.add(listener)
     return () => {
       this.closeListeners.delete(listener)
@@ -132,41 +133,58 @@ export class ClawasRpcWorker {
       reportSessionId: this.reportSessionId,
       sessionFile: this.sessionFile,
     }
-    this.process = spawn('pi', buildWorkerProcessArgs(options), {
+    this.stderr = ''
+    const child = spawn('pi', buildWorkerProcessArgs(options), {
       cwd: this.cwd,
       env: buildWorkerEnvironment(options),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
+    this.process = child
 
-    this.process.stderr?.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       this.stderr += chunk.toString()
     })
-    this.channel.attach(this.process)
-    this.process.on('close', (code, signal) => {
-      this.channel.detachWithError(`exit code ${code ?? 'unknown'}`)
-      this.process = null
+    child.on('error', (error) => {
+      this.stderr += `${this.stderr ? '\n' : ''}worker process error: ${error.stack ?? error.message}`
+      this.markProcessExited(child, `process error: ${error.message}`)
+    })
+    this.channel.attach(child)
+    child.on('exit', (code, signal) => {
+      this.markProcessExited(child, this.formatExitReason(code, signal))
+    })
+    child.on('close', (code, signal) => {
+      this.markProcessExited(child, this.formatExitReason(code, signal))
+      const exit: ClawasWorkerExit = {
+        pid: child.pid,
+        code,
+        signal,
+        stderr: this.stderr,
+      }
       for (const listener of this.closeListeners) {
-        listener(code, signal)
+        listener(exit)
       }
     })
 
     await new Promise((resolve) => setTimeout(resolve, 150))
-    if (this.process.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
-        `Worker ${this.definition.id} exited immediately with code ${this.process.exitCode}`,
+        `Worker ${this.definition.id} exited immediately: ${this.formatExitReason(child.exitCode, child.signalCode)}`,
       )
     }
   }
 
   async stop(): Promise<void> {
-    if (!this.process) {
+    const child = this.process
+    if (!child) {
       return
     }
 
-    const abortAttempt = this.abort().catch(() => {})
+    const abortAttempt = this.channel.send(child, { type: 'abort' }).catch(() => {})
     await Promise.race([abortAttempt, wait(500)])
 
-    const child = this.process
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return
+    }
     child.kill('SIGTERM')
 
     await new Promise<void>((resolve) => {
@@ -218,5 +236,17 @@ export class ClawasRpcWorker {
       throw new Error(`Worker ${this.definition.id} is not running`)
     }
     return await this.channel.send(this.process, command)
+  }
+
+  private markProcessExited(child: ChildProcess, reason: string): void {
+    if (this.process !== child) return
+
+    this.process = null
+    this.channel.detachWithError(reason)
+  }
+
+  private formatExitReason(code: number | null, signal: NodeJS.Signals | null): string {
+    if (signal) return `signal ${signal}`
+    return `exit code ${code ?? 'unknown'}`
   }
 }

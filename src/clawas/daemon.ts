@@ -17,11 +17,12 @@ import {
   sendStartupContextMessage,
 } from './daemon-worker-lifecycle.js'
 import { discoverProjectExtensionPaths, resolveWorkerExtensionPaths } from './extension-paths.js'
-import type { ClawasRpcWorker } from './rpc-worker.js'
+import type { ClawasRpcWorker, ClawasWorkerExit } from './rpc-worker.js'
 import { resolveWorkerSessionFile } from './session-registry.js'
-import { createInitialState, getWorkerState } from './state.js'
+import { createInitialState, getWorkerState, pushEvent } from './state.js'
 import type { ClawasConfig, ClawasState, WorkerDefinition } from './types.js'
 import { ClawasWorkerEventRouter } from './worker-event-router.js'
+import { appendWorkerExitDiagnostic, getWorkerExitLogPath } from './worker-exit-log.js'
 import { getWorkerSocketAlias } from './worker-identity.js'
 
 function now(): number {
@@ -300,8 +301,8 @@ export class ClawasDaemon {
     worker.onEvent((event) => {
       this.eventRouter.handleEvent(workerId, event)
     })
-    worker.onClose((code, signal) => {
-      this.handleWorkerClose(workerId, worker, code, signal)
+    worker.onClose((exit) => {
+      this.handleWorkerClose(workerId, worker, exit)
     })
   }
 
@@ -361,24 +362,56 @@ export class ClawasDaemon {
   private handleWorkerClose(
     workerId: string,
     closedWorker: ClawasRpcWorker,
-    code: number | null,
-    signal: NodeJS.Signals | null,
+    exit: ClawasWorkerExit,
   ): void {
+    const diagnosticLogPath = this.recordWorkerExit(workerId, closedWorker, exit)
     const worker = this.workers.get(workerId)
     if (worker !== closedWorker) {
       return
     }
-    const stderr = worker?.getStderr() ?? ''
+
     const intentional = this.intentionalStops.delete(workerId)
     const definition = getWorkerState(this.state, workerId).definition
     this.workers.delete(workerId)
-    this.eventRouter.handleClose(workerId, code, signal, stderr, this.stopping || intentional)
+    this.eventRouter.handleClose(
+      workerId,
+      exit.code,
+      exit.signal,
+      exit.stderr,
+      this.stopping || intentional,
+      diagnosticLogPath,
+    )
 
     if (!(this.stopping || intentional) && definition.enabled && definition.autostart) {
       // If the process died while its startup path was still settling, wait for
       // that reservation to clear before replacing it.
       void this.restartWorkerAfterClose(workerId)
     }
+  }
+
+  private recordWorkerExit(
+    workerId: string,
+    worker: ClawasRpcWorker,
+    exit: ClawasWorkerExit,
+  ): string {
+    const diagnosticLogPath = getWorkerExitLogPath(this.controlPlaneRoot)
+    void appendWorkerExitDiagnostic(this.controlPlaneRoot, {
+      recordedAt: new Date(now()).toISOString(),
+      workerId,
+      workerTitle: worker.definition.title,
+      cwd: worker.cwd,
+      ...exit,
+    }).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error)
+      pushEvent(
+        this.state,
+        workerId,
+        `Could not persist worker exit diagnostics: ${message}`,
+        now(),
+      )
+      this.notifyChanged()
+    })
+    return diagnosticLogPath
   }
 
   private async restartWorkerAfterClose(workerId: string): Promise<void> {

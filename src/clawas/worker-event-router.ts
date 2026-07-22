@@ -94,6 +94,7 @@ export class ClawasWorkerEventRouter {
     signal: NodeJS.Signals | null,
     stderr: string,
     stopping: boolean,
+    diagnosticLogPath?: string,
   ): void {
     this.options.streamBuffers.delete(workerId)
 
@@ -122,7 +123,7 @@ export class ClawasWorkerEventRouter {
       this.options.state,
       workerId,
       status === 'error'
-        ? `${workerId} exited: ${lastError}`
+        ? `${workerId} exited: ${lastError}${diagnosticLogPath ? ` (details: ${diagnosticLogPath})` : ''}`
         : `${workerId} stopped${signal ? ` (${signal})` : ''}`,
       this.getNow(),
     )
