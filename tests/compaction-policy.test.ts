@@ -134,6 +134,31 @@ test('successful auto-compaction queues one hidden continuation turn', async () 
   await nextSettle
 })
 
+test('continuation cooldown expires when the hidden turn never settles', async () => {
+  const { pi, handlers } = createPolicyHarness()
+  registerCompactionPolicy(pi, () => CONFIG)
+  const compactCalls: CompactOptions[] = []
+  const ctx = createPolicyContext(compactCalls)
+  const settled = handlers.get('agent_settled')?.[0]
+  assert.ok(settled)
+
+  const firstSettle = settled({}, ctx)
+  await Promise.resolve()
+  assert.equal(compactCalls.length, 1)
+  compactCalls[0]?.onComplete?.(COMPACTION_RESULT)
+  await firstSettle
+
+  await settled({}, ctx)
+  await settled({}, ctx)
+  assert.equal(compactCalls.length, 1)
+
+  const nextSettle = settled({}, ctx)
+  await Promise.resolve()
+  assert.equal(compactCalls.length, 2)
+  compactCalls[1]?.onError?.(new Error('test cleanup'))
+  await nextSettle
+})
+
 test('session shutdown prevents a stale compaction callback from continuing', async () => {
   const { pi, handlers, sends } = createPolicyHarness()
   const state = registerCompactionPolicy(pi, () => CONFIG)

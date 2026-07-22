@@ -3,6 +3,10 @@ import type { ClawaCompactionConfig } from './config.js'
 
 export const AUTO_COMPACTION_CONTINUATION_TYPE = 'clawa-auto-compaction-continuation'
 
+// Cover the continuation settle plus one unrelated queued settle, then expire so
+// a lost continuation cannot disable automatic compaction checks indefinitely.
+const CONTINUATION_COOLDOWN_SETTLES = 2
+
 const AUTO_COMPACTION_CONTINUATION_CONTENT =
   'Clawa auto-compaction finished. Continue outstanding work from the latest compaction/continuity summary without waiting for a pulse.'
 
@@ -51,7 +55,7 @@ export function createCompactionPolicyState(): CompactionPolicyState {
     },
     waitUntilReady: () => pendingPromise,
     armContinuationCooldown: () => {
-      continuationCooldownSettles = 2
+      continuationCooldownSettles = CONTINUATION_COOLDOWN_SETTLES
     },
     consumeContinuationCooldown: (isContinuationTurn) => {
       if (continuationCooldownSettles === 0) return false

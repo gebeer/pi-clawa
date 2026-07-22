@@ -43,7 +43,6 @@ export class ClawasDaemon {
   private readonly workers = new Map<string, ClawasRpcWorker>()
   private readonly workerStarts = new Map<string, Promise<void>>()
   private readonly streamBuffers = new Map<string, string>()
-  private readonly intentionalStops = new Set<string>()
   private readonly extensionPaths: string[]
   private readonly projectRoot: string
   private readonly controlPlaneRoot: string
@@ -183,7 +182,7 @@ export class ClawasDaemon {
     if (!worker) {
       return
     }
-    this.intentionalStops.add(workerId)
+    worker.markIntentionalStop()
     await worker.stop()
   }
 
@@ -353,7 +352,7 @@ export class ClawasDaemon {
     // should not prevent the rest from being torn down cleanly.
     this.stopping = true
     try {
-      for (const workerId of this.workers.keys()) this.intentionalStops.add(workerId)
+      for (const worker of this.workers.values()) worker.markIntentionalStop()
       await stopAllWorkers({
         state: this.state,
         workers: this.workers,
@@ -373,12 +372,8 @@ export class ClawasDaemon {
     exit: ClawasWorkerExit,
   ): void {
     const worker = this.workers.get(workerId)
-    const intentional =
-      worker === closedWorker || worker === undefined
-        ? this.intentionalStops.delete(workerId)
-        : false
-    const stoppingOrIntentional = this.stopping || intentional
-    const diagnosticLogPath = stoppingOrIntentional
+    const intentional = this.stopping || closedWorker.isStopRequested
+    const diagnosticLogPath = intentional
       ? undefined
       : this.recordWorkerExit(workerId, closedWorker, exit)
     if (worker !== closedWorker) {
@@ -388,14 +383,13 @@ export class ClawasDaemon {
     const workerState = getWorkerState(this.state, workerId)
     const definition = workerState.definition
     const statusBeforeClose = workerState.status
-    const stopping = this.stopping || intentional
     this.workers.delete(workerId)
     this.eventRouter.handleClose(
       workerId,
       exit.code,
       exit.signal,
       exit.stderr,
-      stopping,
+      intentional,
       diagnosticLogPath,
     )
 

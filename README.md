@@ -49,7 +49,7 @@ Subclawas are specialist Clawas, created when a real lane appears: research, Dis
 
 Normally you keep talking to the main Clawa. It can create subclawas, message them, route work, collect replies, and keep the home coherent. If you need to work directly with one, `/jump` opens its own Pi session; `/steer` nudges the active or named Clawa without taking over the whole home.
 
-Run `/claw` to inspect and manage Clawas. The main Clawa may also suggest creating a subclawa when it notices a specialized lane that deserves its own home. Unexpected worker exits are recorded in `.pi/clawas/worker-exits.jsonl`, including the last 64 KiB of stderr, so a failed worker remains diagnosable after the main session restarts. The active log rotates to `worker-exits.jsonl.1` at 5 MiB.
+Run `/claw` to inspect and manage Clawas. The main Clawa may also suggest creating a subclawa when it notices a specialized lane that deserves its own home. Unexpected worker exits are recorded in `.pi/clawas/worker-exits.jsonl`, including the last 64K characters of stderr, so a failed worker remains diagnosable after the main session restarts. The active log rotates to `worker-exits.jsonl.1` at 5 MiB.
 
 ## Pulses
 

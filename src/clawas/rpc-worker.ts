@@ -88,6 +88,7 @@ export class ClawasRpcWorker {
   private readonly reportSessionId?: string | undefined
   private readonly sessionFile?: string | undefined
   private stderr = ''
+  private stopRequested = false
 
   constructor(options: WorkerProcessOptions) {
     this.definition = options.definition
@@ -107,6 +108,14 @@ export class ClawasRpcWorker {
 
   get pid(): number | undefined {
     return this.process?.pid
+  }
+
+  get isStopRequested(): boolean {
+    return this.stopRequested
+  }
+
+  markIntentionalStop(): void {
+    this.stopRequested = true
   }
 
   onEvent(listener: (event: AgentEvent) => void): () => void {
@@ -136,6 +145,7 @@ export class ClawasRpcWorker {
       sessionFile: this.sessionFile,
     }
     this.stderr = ''
+    this.stopRequested = false
     const child = spawn('pi', buildWorkerProcessArgs(options), {
       cwd: this.cwd,
       env: buildWorkerEnvironment(options),
