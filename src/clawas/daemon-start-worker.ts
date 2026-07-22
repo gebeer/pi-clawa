@@ -2,7 +2,22 @@ import type { ClawasRpcWorker } from './rpc-worker.js'
 import { resolveWorkerSessionFile } from './session-registry.js'
 import { getWorkerState, patchWorkerState, pushEvent } from './state.js'
 import { summarizePrompt } from './summaries.js'
-import type { ClawasState, WorkerDefinition } from './types.js'
+import type { ClawasState, WorkerDefinition, WorkerStatus } from './types.js'
+
+export function shouldRestartWorkerAfterClose(options: {
+  statusBeforeClose: WorkerStatus
+  stopping: boolean
+  intentional: boolean
+  enabled: boolean
+  autostart: boolean
+}): boolean {
+  return (
+    !(options.stopping || options.intentional) &&
+    options.statusBeforeClose !== 'starting' &&
+    options.enabled &&
+    options.autostart
+  )
+}
 
 export async function coalesceWorkerStart(
   starts: Map<string, Promise<void>>,

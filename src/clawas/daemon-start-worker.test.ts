@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { coalesceWorkerStart } from './daemon-start-worker.js'
+import { coalesceWorkerStart, shouldRestartWorkerAfterClose } from './daemon-start-worker.js'
 
 test('concurrent requests share one worker start', async () => {
   const starts = new Map<string, Promise<void>>()
@@ -37,4 +37,30 @@ test('a completed worker start does not block the next launch', async () => {
   await coalesceWorkerStart(starts, 'discord-clawa', start)
 
   assert.equal(calls, 2)
+})
+
+test('failed startup stays stopped instead of entering an automatic restart loop', () => {
+  assert.equal(
+    shouldRestartWorkerAfterClose({
+      statusBeforeClose: 'starting',
+      stopping: false,
+      intentional: false,
+      enabled: true,
+      autostart: true,
+    }),
+    false,
+  )
+})
+
+test('unexpected exit after startup still restarts an enabled autostart worker', () => {
+  assert.equal(
+    shouldRestartWorkerAfterClose({
+      statusBeforeClose: 'idle',
+      stopping: false,
+      intentional: false,
+      enabled: true,
+      autostart: true,
+    }),
+    true,
+  )
 })

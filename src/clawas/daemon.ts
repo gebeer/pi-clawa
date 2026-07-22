@@ -3,7 +3,11 @@ import type { ClawaDefaults } from '../config'
 import { getClawasSessionStatus } from './comms/client.js'
 import { sendWorkerPrompt } from './daemon-prompt.js'
 import { stopAllWorkers } from './daemon-shutdown.js'
-import { coalesceWorkerStart, startWorkerProcess } from './daemon-start-worker.js'
+import {
+  coalesceWorkerStart,
+  shouldRestartWorkerAfterClose,
+  startWorkerProcess,
+} from './daemon-start-worker.js'
 import {
   clearManualSessionState,
   markWorkerDetachedState,
@@ -371,7 +375,9 @@ export class ClawasDaemon {
     }
 
     const intentional = this.intentionalStops.delete(workerId)
-    const definition = getWorkerState(this.state, workerId).definition
+    const workerState = getWorkerState(this.state, workerId)
+    const definition = workerState.definition
+    const statusBeforeClose = workerState.status
     this.workers.delete(workerId)
     this.eventRouter.handleClose(
       workerId,
@@ -382,7 +388,15 @@ export class ClawasDaemon {
       diagnosticLogPath,
     )
 
-    if (!(this.stopping || intentional) && definition.enabled && definition.autostart) {
+    if (
+      shouldRestartWorkerAfterClose({
+        statusBeforeClose,
+        stopping: this.stopping,
+        intentional,
+        enabled: definition.enabled,
+        autostart: definition.autostart,
+      })
+    ) {
       // If the process died while its startup path was still settling, wait for
       // that reservation to clear before replacing it.
       void this.restartWorkerAfterClose(workerId)

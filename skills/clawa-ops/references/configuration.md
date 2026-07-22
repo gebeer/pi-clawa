@@ -86,6 +86,7 @@ Use the `provider/model-id` style that Pi prints or accepts for `--model`. Pick 
 - Preserve existing workers and home defaults.
 - Keep disabled workers if their history or naming lesson may matter later.
 - Verify runtime state after model, thinking, extension, or startup changes. Config text alone does not prove a managed worker respawned with the new identity.
+- A worker that fails during startup remains stopped instead of retrying forever. Correct the config, then choose `restart clawas` in `/claw`.
 
 ## Home defaults
 
@@ -102,7 +103,7 @@ The `clawa` object controls names and runtime directories shared by the home:
 
 Keep defaults unless the home deliberately uses another naming or control-plane shape.
 
-The threshold follows each active model's own context window. It is not a universal token count. Settled compaction never creates a synthetic continuation turn; the next real message or pulse resumes naturally. Pi's own reserve still caps the continuity summary. Ordinary tool traffic is discarded, while Clawa-to-Clawa notes remain available to the continuity pass.
+The threshold follows each active model's own context window. It is not a universal token count. Successful automatic compaction queues one hidden follow-up turn so unfinished work resumes immediately; one settled cycle is skipped to avoid a continuation loop. Pi's own reserve still caps the continuity summary. Ordinary tool traffic is discarded, while Clawa-to-Clawa notes remain available to the continuity pass.
 
 ## Project Pi settings
 
