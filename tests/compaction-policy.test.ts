@@ -45,7 +45,7 @@ test('session replacement invalidates an in-flight compaction callback', async (
   assert.equal(await ready, false)
   assert.equal(state.clearIfOwned(stale), false)
   assert.equal(state.hasPending(), false)
-  assert.equal(state.consumeContinuationCooldown(), false)
+  assert.equal(state.consumeContinuationCooldown(false), false)
 })
 
 type CapturedHandler = (event: unknown, ctx: ExtensionContext) => void | Promise<void>
@@ -103,7 +103,9 @@ test('successful auto-compaction queues one hidden continuation turn', async () 
   registerCompactionPolicy(pi, () => CONFIG)
   const compactCalls: CompactOptions[] = []
   const ctx = createPolicyContext(compactCalls)
+  const messageStart = handlers.get('message_start')?.[0]
   const settled = handlers.get('agent_settled')?.[0]
+  assert.ok(messageStart)
   assert.ok(settled)
 
   const firstSettle = settled({}, ctx)
@@ -117,6 +119,11 @@ test('successful auto-compaction queues one hidden continuation turn', async () 
   assert.equal(sends[0]?.message.display, false)
   assert.deepEqual(sends[0]?.options, { triggerTurn: true, deliverAs: 'followUp' })
 
+  await messageStart({ message: { role: 'user', content: 'unrelated queued turn' } }, ctx)
+  await settled({}, ctx)
+  assert.equal(compactCalls.length, 1)
+
+  await messageStart({ message: { role: 'custom', ...sends[0]?.message } }, ctx)
   await settled({}, ctx)
   assert.equal(compactCalls.length, 1)
 
@@ -145,6 +152,6 @@ test('session shutdown prevents a stale compaction callback from continuing', as
   await pendingSettle
 
   assert.equal(state.hasPending(), false)
-  assert.equal(state.consumeContinuationCooldown(), false)
+  assert.equal(state.consumeContinuationCooldown(false), false)
   assert.equal(sends.length, 0)
 })

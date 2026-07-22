@@ -23,11 +23,13 @@ import {
 import { discoverProjectExtensionPaths, resolveWorkerExtensionPaths } from './extension-paths.js'
 import type { ClawasRpcWorker, ClawasWorkerExit } from './rpc-worker.js'
 import { resolveWorkerSessionFile } from './session-registry.js'
-import { createInitialState, getWorkerState, pushEvent } from './state.js'
+import { createInitialState, getWorkerState, patchWorkerState, pushEvent } from './state.js'
 import type { ClawasConfig, ClawasState, WorkerDefinition } from './types.js'
 import { ClawasWorkerEventRouter } from './worker-event-router.js'
 import { appendWorkerExitDiagnostic, getWorkerExitLogPath } from './worker-exit-log.js'
 import { getWorkerSocketAlias } from './worker-identity.js'
+
+const WORKER_RESTART_DELAY_MS = 1_000
 
 function now(): number {
   return Date.now()
@@ -171,6 +173,7 @@ export class ClawasDaemon {
 
   async dispose(): Promise<void> {
     await this.stopAll()
+    this.started = false
     this.state.daemonStarted = false
     this.notifyChanged()
   }
@@ -350,6 +353,7 @@ export class ClawasDaemon {
     // should not prevent the rest from being torn down cleanly.
     this.stopping = true
     try {
+      for (const workerId of this.workers.keys()) this.intentionalStops.add(workerId)
       await stopAllWorkers({
         state: this.state,
         workers: this.workers,
@@ -368,23 +372,30 @@ export class ClawasDaemon {
     closedWorker: ClawasRpcWorker,
     exit: ClawasWorkerExit,
   ): void {
-    const diagnosticLogPath = this.recordWorkerExit(workerId, closedWorker, exit)
     const worker = this.workers.get(workerId)
+    const intentional =
+      worker === closedWorker || worker === undefined
+        ? this.intentionalStops.delete(workerId)
+        : false
+    const stoppingOrIntentional = this.stopping || intentional
+    const diagnosticLogPath = stoppingOrIntentional
+      ? undefined
+      : this.recordWorkerExit(workerId, closedWorker, exit)
     if (worker !== closedWorker) {
       return
     }
 
-    const intentional = this.intentionalStops.delete(workerId)
     const workerState = getWorkerState(this.state, workerId)
     const definition = workerState.definition
     const statusBeforeClose = workerState.status
+    const stopping = this.stopping || intentional
     this.workers.delete(workerId)
     this.eventRouter.handleClose(
       workerId,
       exit.code,
       exit.signal,
       exit.stderr,
-      this.stopping || intentional,
+      stopping,
       diagnosticLogPath,
     )
 
@@ -399,7 +410,9 @@ export class ClawasDaemon {
     ) {
       // If the process died while its startup path was still settling, wait for
       // that reservation to clear before replacing it.
-      void this.restartWorkerAfterClose(workerId)
+      void this.restartWorkerAfterClose(workerId).catch((error) => {
+        this.handleWorkerRestartFailure(workerId, error)
+      })
     }
   }
 
@@ -428,9 +441,22 @@ export class ClawasDaemon {
     return diagnosticLogPath
   }
 
+  private handleWorkerRestartFailure(workerId: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    patchWorkerState(
+      this.state,
+      workerId,
+      { status: 'error', pid: undefined, lastError: message },
+      now(),
+    )
+    pushEvent(this.state, workerId, `${workerId} failed to restart: ${message}`, now())
+    this.notifyChanged()
+  }
+
   private async restartWorkerAfterClose(workerId: string): Promise<void> {
     await this.workerStarts.get(workerId)?.catch(() => {})
-    if (this.stopping || this.workers.has(workerId)) {
+    await new Promise((resolve) => setTimeout(resolve, WORKER_RESTART_DELAY_MS))
+    if (!this.state.daemonStarted || this.stopping || this.workers.has(workerId)) {
       return
     }
     const definition = getWorkerState(this.state, workerId).definition

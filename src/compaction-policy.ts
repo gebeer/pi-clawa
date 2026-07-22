@@ -13,14 +13,14 @@ export type CompactionPolicyState = {
   clearIfOwned: (token: symbol) => boolean
   waitUntilReady: () => Promise<boolean>
   armContinuationCooldown: () => void
-  consumeContinuationCooldown: () => boolean
+  consumeContinuationCooldown: (isContinuationTurn: boolean) => boolean
 }
 
 export function createCompactionPolicyState(): CompactionPolicyState {
   let pendingToken: symbol | null = null
   let pendingPromise = Promise.resolve(true)
   let resolvePending: ((ready: boolean) => void) | null = null
-  let continuationCooldown = false
+  let continuationCooldownSettles = 0
 
   const clearPending = (ready: boolean) => {
     pendingToken = null
@@ -31,7 +31,7 @@ export function createCompactionPolicyState(): CompactionPolicyState {
 
   return {
     invalidatePending: () => {
-      continuationCooldown = false
+      continuationCooldownSettles = 0
       clearPending(pendingToken === null)
     },
     hasPending: () => pendingToken !== null,
@@ -51,11 +51,14 @@ export function createCompactionPolicyState(): CompactionPolicyState {
     },
     waitUntilReady: () => pendingPromise,
     armContinuationCooldown: () => {
-      continuationCooldown = true
+      continuationCooldownSettles = 2
     },
-    consumeContinuationCooldown: () => {
-      if (!continuationCooldown) return false
-      continuationCooldown = false
+    consumeContinuationCooldown: (isContinuationTurn) => {
+      if (continuationCooldownSettles === 0) return false
+      continuationCooldownSettles =
+        isContinuationTurn || continuationCooldownSettles === 1
+          ? 0
+          : continuationCooldownSettles - 1
       return true
     },
   }
@@ -115,15 +118,27 @@ export function registerCompactionPolicy(
   state: CompactionPolicyState = createCompactionPolicyState(),
 ): CompactionPolicyState {
   const continuation = captureContinuationSender(pi)
+  let continuationTurnActive = false
   const invalidatePending = async () => {
+    continuationTurnActive = false
     state.invalidatePending()
   }
 
   pi.on('session_start', invalidatePending)
   pi.on('session_shutdown', invalidatePending)
+  pi.on('message_start', (event) => {
+    if (
+      'customType' in event.message &&
+      event.message.customType === AUTO_COMPACTION_CONTINUATION_TYPE
+    ) {
+      continuationTurnActive = true
+    }
+  })
 
   pi.on('agent_settled', async (_event, ctx) => {
-    if (state.consumeContinuationCooldown()) return
+    const isContinuationTurn = continuationTurnActive
+    continuationTurnActive = false
+    if (state.consumeContinuationCooldown(isContinuationTurn)) return
 
     const usage = ctx.getContextUsage()
     if (!shouldRequestAutoCompaction(getCompactionConfig(), usage, state.hasPending())) return

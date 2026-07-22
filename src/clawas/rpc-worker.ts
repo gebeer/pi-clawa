@@ -3,6 +3,7 @@ import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { ClawasRpcChannel } from './rpc-channel.js'
 import type { ClawasRpcCommandInput, ClawasRpcSessionState } from './rpc-types.js'
 import type { WorkerDefinition } from './types.js'
+import { appendWorkerStderrTail } from './worker-exit-log.js'
 import { getWorkerSocketAlias } from './worker-identity.js'
 
 interface WorkerProcessOptions {
@@ -80,6 +81,7 @@ export class ClawasRpcWorker {
   readonly extensionPaths: string[]
 
   private process: ChildProcess | null = null
+  private channelProcess: ChildProcess | null = null
   private readonly eventListeners = new Set<(event: AgentEvent) => void>()
   private readonly closeListeners = new Set<(exit: ClawasWorkerExit) => void>()
   private readonly channel: ClawasRpcChannel
@@ -142,18 +144,26 @@ export class ClawasRpcWorker {
     this.process = child
 
     child.stderr?.on('data', (chunk) => {
-      this.stderr += chunk.toString()
+      this.stderr = appendWorkerStderrTail(this.stderr, chunk.toString())
     })
     child.on('error', (error) => {
-      this.stderr += `${this.stderr ? '\n' : ''}worker process error: ${error.stack ?? error.message}`
+      this.stderr = appendWorkerStderrTail(
+        this.stderr,
+        `${this.stderr ? '\n' : ''}worker process error: ${error.stack ?? error.message}`,
+      )
       this.markProcessExited(child, `process error: ${error.message}`)
     })
     this.channel.attach(child)
+    this.channelProcess = child
     child.on('exit', (code, signal) => {
       this.markProcessExited(child, this.formatExitReason(code, signal))
     })
     child.on('close', (code, signal) => {
       this.markProcessExited(child, this.formatExitReason(code, signal))
+      if (this.channelProcess === child) {
+        this.channelProcess = null
+        this.channel.releaseProcessStreams()
+      }
       const exit: ClawasWorkerExit = {
         pid: child.pid,
         code,

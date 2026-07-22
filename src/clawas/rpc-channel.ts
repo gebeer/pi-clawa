@@ -24,6 +24,7 @@ export class ClawasRpcChannel {
   private readonly pending = new Map<string, PendingRequest>()
   private stopReadingStdout: (() => void) | null = null
   private stopListeningForStdinErrors: (() => void) | null = null
+  private stopListeningForStdoutErrors: (() => void) | null = null
   private detachedReason: string | null = 'not attached'
   private nextRequestId = 0
   private readonly options: RpcChannelOptions
@@ -33,6 +34,7 @@ export class ClawasRpcChannel {
   }
 
   attach(process: ChildProcess): void {
+    this.releaseProcessStreams()
     if (!process.stdout) {
       throw new Error(`Worker ${this.options.workerId} has no stdout pipe`)
     }
@@ -41,9 +43,17 @@ export class ClawasRpcChannel {
     }
 
     this.detachedReason = null
-    this.stopReadingStdout = attachJsonlLineReader(process.stdout, (line) => {
+    const stdout = process.stdout
+    this.stopReadingStdout = attachJsonlLineReader(stdout, (line) => {
       this.handleStdoutLine(line)
     })
+    const handleStdoutError = (error: Error) => {
+      this.detachWithError(`stdout failed: ${error.message}`)
+    }
+    stdout.on('error', handleStdoutError)
+    this.stopListeningForStdoutErrors = () => {
+      stdout.off('error', handleStdoutError)
+    }
 
     const stdin = process.stdin
     const handleStdinError = (error: Error) => {
@@ -59,8 +69,6 @@ export class ClawasRpcChannel {
     this.detachedReason ??= reason
     this.stopReadingStdout?.()
     this.stopReadingStdout = null
-    this.stopListeningForStdinErrors?.()
-    this.stopListeningForStdinErrors = null
 
     for (const requestId of this.pending.keys()) {
       this.rejectPending(
@@ -70,6 +78,15 @@ export class ClawasRpcChannel {
         ),
       )
     }
+  }
+
+  releaseProcessStreams(): void {
+    this.stopReadingStdout?.()
+    this.stopReadingStdout = null
+    this.stopListeningForStdinErrors?.()
+    this.stopListeningForStdinErrors = null
+    this.stopListeningForStdoutErrors?.()
+    this.stopListeningForStdoutErrors = null
   }
 
   async send(process: ChildProcess, command: ClawasRpcCommandInput): Promise<ClawasRpcResponse> {

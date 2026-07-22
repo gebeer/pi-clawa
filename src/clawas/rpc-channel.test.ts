@@ -40,6 +40,23 @@ test('broken worker stdin rejects the RPC request instead of emitting an uncaugh
   await new Promise((resolve) => setImmediate(resolve))
 })
 
+test('pipe errors remain handled between process exit and stream close', () => {
+  const stdin = new PassThrough()
+  const process = createProcess(stdin)
+  const channel = createChannel()
+  channel.attach(process)
+  channel.detachWithError('exit code 1')
+
+  assert.equal(stdin.listenerCount('error'), 1)
+  assert.equal(process.stdout?.listenerCount('error'), 1)
+  assert.doesNotThrow(() => stdin.emit('error', new Error('late write EPIPE')))
+  assert.doesNotThrow(() => process.stdout?.emit('error', new Error('late read failure')))
+
+  channel.releaseProcessStreams()
+  assert.equal(stdin.listenerCount('error'), 0)
+  assert.equal(process.stdout?.listenerCount('error'), 0)
+})
+
 test('detached channels reject sends before touching worker stdin', async () => {
   let writes = 0
   const stdin = new Writable({
