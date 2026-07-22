@@ -1,18 +1,26 @@
 import type { ContextUsage, ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import type { ClawaCompactionConfig } from './config.js'
 
+export const AUTO_COMPACTION_CONTINUATION_TYPE = 'clawa-auto-compaction-continuation'
+
+const AUTO_COMPACTION_CONTINUATION_CONTENT =
+  'Clawa auto-compaction finished. Continue outstanding work from the latest compaction/continuity summary without waiting for a pulse.'
+
 export type CompactionPolicyState = {
   invalidatePending: () => void
   hasPending: () => boolean
   beginPending: () => symbol
   clearIfOwned: (token: symbol) => boolean
   waitUntilReady: () => Promise<boolean>
+  armContinuationCooldown: () => void
+  consumeContinuationCooldown: () => boolean
 }
 
 export function createCompactionPolicyState(): CompactionPolicyState {
   let pendingToken: symbol | null = null
   let pendingPromise = Promise.resolve(true)
   let resolvePending: ((ready: boolean) => void) | null = null
+  let continuationCooldown = false
 
   const clearPending = (ready: boolean) => {
     pendingToken = null
@@ -22,7 +30,10 @@ export function createCompactionPolicyState(): CompactionPolicyState {
   }
 
   return {
-    invalidatePending: () => clearPending(pendingToken === null),
+    invalidatePending: () => {
+      continuationCooldown = false
+      clearPending(pendingToken === null)
+    },
     hasPending: () => pendingToken !== null,
     beginPending: () => {
       clearPending(false)
@@ -39,6 +50,14 @@ export function createCompactionPolicyState(): CompactionPolicyState {
       return true
     },
     waitUntilReady: () => pendingPromise,
+    armContinuationCooldown: () => {
+      continuationCooldown = true
+    },
+    consumeContinuationCooldown: () => {
+      if (!continuationCooldown) return false
+      continuationCooldown = false
+      return true
+    },
   }
 }
 
@@ -70,11 +89,32 @@ function captureNotifier(ctx: ExtensionContext): AutoCompactionNotifier | undefi
   }
 }
 
+type ContinuationSender = {
+  sendContinuation: () => void
+}
+
+function captureContinuationSender(pi: ExtensionAPI): ContinuationSender {
+  const sendMessage = pi.sendMessage.bind(pi)
+  return {
+    sendContinuation: () => {
+      sendMessage(
+        {
+          customType: AUTO_COMPACTION_CONTINUATION_TYPE,
+          content: AUTO_COMPACTION_CONTINUATION_CONTENT,
+          display: false,
+        },
+        { triggerTurn: true, deliverAs: 'followUp' },
+      )
+    },
+  }
+}
+
 export function registerCompactionPolicy(
   pi: ExtensionAPI,
   getCompactionConfig: () => ClawaCompactionConfig,
   state: CompactionPolicyState = createCompactionPolicyState(),
 ): CompactionPolicyState {
+  const continuation = captureContinuationSender(pi)
   const invalidatePending = async () => {
     state.invalidatePending()
   }
@@ -83,6 +123,8 @@ export function registerCompactionPolicy(
   pi.on('session_shutdown', invalidatePending)
 
   pi.on('agent_settled', async (_event, ctx) => {
+    if (state.consumeContinuationCooldown()) return
+
     const usage = ctx.getContextUsage()
     if (!shouldRequestAutoCompaction(getCompactionConfig(), usage, state.hasPending())) return
 
@@ -91,7 +133,9 @@ export function registerCompactionPolicy(
     try {
       ctx.compact({
         onComplete: () => {
-          state.clearIfOwned(token)
+          if (!state.clearIfOwned(token)) return
+          state.armContinuationCooldown()
+          continuation.sendContinuation()
         },
         onError: (error) => {
           if (!state.clearIfOwned(token)) return

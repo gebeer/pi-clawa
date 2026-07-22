@@ -90,7 +90,7 @@ The Clawa compaction asks for two things:
 
 It is intentionally not a ticket ledger. It should preserve live decisions, tone, corrections, relationship texture, curiosity sparks, and the next useful move — not stale completed-work recaps.
 
-Every Clawa, including Discord and other subclawas, also compacts quietly after a settled turn once its active model reaches 80% context usage. The threshold follows the model instead of assuming one universal token window. Compaction does not manufacture a continuation turn: the next real message or pulse resumes from the continuity summary. Override or disable the settled policy in `.pi/claw.jsonc` when a home needs another shape:
+Every Clawa, including Discord and other subclawas, also compacts quietly after a settled turn once its active model reaches 80% context usage. The threshold follows the model instead of assuming one universal token window. When automatic compaction finishes, Clawa queues one hidden follow-up turn so unfinished work resumes immediately from the continuity summary. Override or disable the settled policy in `.pi/claw.jsonc` when a home needs another shape:
 
 ```jsonc
 {
