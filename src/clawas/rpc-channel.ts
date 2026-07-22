@@ -23,6 +23,8 @@ interface RpcChannelOptions {
 export class ClawasRpcChannel {
   private readonly pending = new Map<string, PendingRequest>()
   private stopReadingStdout: (() => void) | null = null
+  private stopListeningForStdinErrors: (() => void) | null = null
+  private detachedReason: string | null = 'not attached'
   private nextRequestId = 0
   private readonly options: RpcChannelOptions
 
@@ -34,30 +36,47 @@ export class ClawasRpcChannel {
     if (!process.stdout) {
       throw new Error(`Worker ${this.options.workerId} has no stdout pipe`)
     }
+    if (!process.stdin) {
+      throw new Error(`Worker ${this.options.workerId} has no stdin pipe`)
+    }
 
+    this.detachedReason = null
     this.stopReadingStdout = attachJsonlLineReader(process.stdout, (line) => {
       this.handleStdoutLine(line)
     })
+
+    const stdin = process.stdin
+    const handleStdinError = (error: Error) => {
+      this.detachWithError(`stdin failed: ${error.message}`)
+    }
+    stdin.on('error', handleStdinError)
+    this.stopListeningForStdinErrors = () => {
+      stdin.off('error', handleStdinError)
+    }
   }
 
   detachWithError(reason: string): void {
+    this.detachedReason ??= reason
     this.stopReadingStdout?.()
     this.stopReadingStdout = null
+    this.stopListeningForStdinErrors?.()
+    this.stopListeningForStdinErrors = null
 
-    for (const [requestId, pending] of this.pending.entries()) {
-      clearTimeout(pending.timeout)
-      pending.reject(
+    for (const requestId of this.pending.keys()) {
+      this.rejectPending(
+        requestId,
         new Error(
           `Worker ${this.options.workerId} exited before responding to ${requestId}: ${reason}`,
         ),
       )
     }
-    this.pending.clear()
   }
 
   async send(process: ChildProcess, command: ClawasRpcCommandInput): Promise<ClawasRpcResponse> {
-    if (!process.stdin) {
-      throw new Error(`Worker ${this.options.workerId} is not running`)
+    const stdin = process.stdin
+    if (!stdin || this.detachedReason || stdin.destroyed || stdin.writableEnded) {
+      const detail = this.detachedReason ? `: ${this.detachedReason}` : ''
+      throw new Error(`Worker ${this.options.workerId} is not running${detail}`)
     }
 
     const id = `${this.options.workerId}-${this.nextRequestId++}`
@@ -65,15 +84,43 @@ export class ClawasRpcChannel {
 
     return await new Promise<ClawasRpcResponse>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this.pending.delete(id)
-        reject(
+        this.rejectPending(
+          id,
           new Error(`Timed out waiting for ${command.type} on worker ${this.options.workerId}`),
         )
       }, 30_000)
 
       this.pending.set(id, { resolve, reject, timeout })
-      process.stdin?.write(serializeJsonLine(request))
+      try {
+        stdin.write(serializeJsonLine(request), (error) => {
+          if (!error) return
+          this.rejectPending(
+            id,
+            new Error(
+              `Failed to send ${command.type} to worker ${this.options.workerId}: ${error.message}`,
+              { cause: error },
+            ),
+          )
+        })
+      } catch (error) {
+        const cause = error instanceof Error ? error : new Error(String(error))
+        this.rejectPending(
+          id,
+          new Error(`Failed to send ${command.type} to worker ${this.options.workerId}`, {
+            cause,
+          }),
+        )
+      }
     })
+  }
+
+  private rejectPending(requestId: string, error: Error): void {
+    const pending = this.pending.get(requestId)
+    if (!pending) return
+
+    this.pending.delete(requestId)
+    clearTimeout(pending.timeout)
+    pending.reject(error)
   }
 
   private handleStdoutLine(line: string): void {
